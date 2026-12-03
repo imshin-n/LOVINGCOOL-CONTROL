@@ -41,8 +41,8 @@ and isn't supported yet.
   history graph. Landscape or portrait, any rotation. See
   [docs/SCREEN_DESIGNER.md](docs/SCREEN_DESIGNER.md).
 - **Keeps running**: the `lovingcool-controld` service needs no desktop,
-  waits for the cooler, reconnects after an unplug, and restores what you
-  last showed and the brightness.
+  waits for the cooler, reconnects after an unplug or after the computer
+  wakes from sleep, and restores what you last showed and the brightness.
 - **Scriptable**: `lovingcool-ctl` and a local JSON socket, for keybinds,
   bar widgets or cron jobs.
 - Brightness control. Light on resources: the service uses about 42 MB of
@@ -110,7 +110,9 @@ follow the system), laid out like a desktop RGB-controller app:
   image or GIF background has the same **Edit…** button.
 - **Information**: device details, the service, other USB devices that
   might be an unrecognised cooler, and the event log.
-- **Settings**: theme, and where your settings and scenes live.
+- **Settings**: theme, whether the screen comes back after the computer
+  wakes from sleep (on by default; also `lovingcool-ctl restore-after-sleep on|off`),
+  and where your settings and scenes live.
 - The bottom bar has your saved scenes (**Show Scene**, **Save Scene** from
   the designer), **Screen Off** and **Rescan Devices**.
 

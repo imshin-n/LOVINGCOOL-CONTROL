@@ -123,7 +123,7 @@ class MainWindow(QMainWindow):
         self.devices_tab = DevicesTab(self.bridge, self.device_view, self.rescan)
         self.designer = ScreenDesignerPage(self.bridge)
         self.info = InfoPage(self.bridge)
-        self.settings_page = SettingsPage()
+        self.settings_page = SettingsPage(self.bridge)
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self.devices_tab, "Devices")

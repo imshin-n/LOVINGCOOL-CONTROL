@@ -67,6 +67,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("off", help="blank the screen (remembered until something else is shown)")
     sub.add_parser("reconnect", help="drop and re-open the device connection")
+    p = sub.add_parser("restore-after-sleep", help="whether the screen comes back after the computer wakes")
+    p.add_argument("value", nargs="?", choices=("on", "off"), help="leave out to see the current setting")
     return ap
 
 
@@ -82,6 +84,9 @@ def to_request(args: argparse.Namespace) -> dict:
         return {"cmd": "scene", "path": args.path}
     if args.cmd == "brightness":
         return {"cmd": "brightness", "value": args.value}
+    if args.cmd == "restore-after-sleep":
+        return {"cmd": "settings"} if args.value is None else \
+            {"cmd": "settings", "restore_after_sleep": args.value == "on"}
     return {"cmd": args.cmd}
 
 
@@ -122,6 +127,9 @@ def main(argv: list[str] | None = None) -> int:
         print(format_status(reply))
     elif args.cmd == "reconnect":
         print("Connected." if reply.get("connected") else "Device not found; will keep trying.")
+    elif args.cmd == "restore-after-sleep":
+        on = reply["settings"]["restore_after_sleep"]
+        print(f"Restore after sleep: {'on' if on else 'off'}")
     else:
         what = reply.get("content") or (f"brightness {reply['brightness']}%" if "brightness" in reply else args.cmd)
         print(f"{'Now showing' if args.cmd != 'brightness' else 'Set'}: {what}" if reply.get("applied")

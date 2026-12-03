@@ -6,6 +6,9 @@ lovingcool-controld: the background service that owns the cooler's screen.
 - Finds and connects to the device, and keeps retrying while it's absent.
 - Shows what was last asked for (image, GIF, video, text, scene) and keeps
   it there: it re-applies it after a reconnect or a restart (state.json).
+- Notices the computer waking from sleep and reconnects then too (unless
+  turned off): the cooler is reset on wake but keeps the same serial port,
+  so without this it would stay blank while frames went nowhere.
 - Answers JSON requests on a local Unix socket; `lovingcool-ctl` is the
   command-line client, and the GUI will become one too.
 
@@ -20,6 +23,7 @@ import logging
 import os
 import signal
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -32,6 +36,22 @@ from .server import Server, default_socket_path
 from .state import Content, State, default_state_path, load_state, save_state
 
 log = logging.getLogger("lovingcool-controld")
+
+SLEEP_GAP_S = 3.0   # this much time unaccounted for between monitor passes means the computer slept
+
+# Settings kept in state.json's "extra" section, with their defaults
+SETTINGS = {"restore_after_sleep": True}
+
+
+def time_asleep() -> float | None:
+    """
+    Seconds the computer has spent suspended since boot: CLOCK_BOOTTIME keeps
+    counting during sleep, CLOCK_MONOTONIC doesn't. None where that isn't available.
+    """
+    boottime = getattr(time, "CLOCK_BOOTTIME", None)
+    if boottime is None:
+        return None
+    return time.clock_gettime(boottime) - time.monotonic()
 
 
 class RequestError(Exception):
@@ -223,7 +243,36 @@ class Display:
                 "path": self.state.content.path if self.state.content else None,
                 "kind": self.state.content.kind if self.state.content else None,
                 "error": errors[0] if errors else (None if dev else self._last_connect_error),
+                "settings": {key: self.setting(key) for key in SETTINGS},
             }
+
+    def woke_from_sleep(self, slept_s: float) -> None:
+        """The computer just resumed: re-open the cooler and put the content back, if that's wanted."""
+        with self._lock:
+            if not self.setting("restore_after_sleep"):
+                log.info("Woke from sleep (%.0f s); restoring the screen is turned off", slept_s)
+                return
+            log.info("Woke from sleep (%.0f s); reconnecting to restore the screen", slept_s)
+            if self.device is not None:
+                self._drop()
+            self._try_connect()   # if the cooler isn't back yet, the monitor keeps retrying
+
+    # ── Settings ──────────────────────────────────────────────
+
+    def setting(self, key: str):
+        return self.state.extra.get(key, SETTINGS[key])
+
+    def settings(self, changes: dict | None = None) -> dict:
+        with self._lock:
+            for key, value in (changes or {}).items():
+                if key not in SETTINGS:
+                    raise RequestError(f"unknown setting {key!r} (known: {', '.join(SETTINGS)})")
+                if type(value) is not type(SETTINGS[key]):
+                    raise RequestError(f"{key} must be {type(SETTINGS[key]).__name__}")
+                self.state.extra[key] = value
+            if changes:
+                save_state(self.state, self.state_path)
+            return {key: self.setting(key) for key in SETTINGS}
 
     def reconnect(self) -> dict:
         with self._lock:
@@ -255,6 +304,9 @@ class Display:
                 return {"ok": True, **self.set_brightness(int(req["value"]))}
             if cmd == "reconnect":
                 return {"ok": True, **self.reconnect()}
+            if cmd == "settings":
+                changes = {k: v for k, v in req.items() if k != "cmd"}
+                return {"ok": True, "settings": self.settings(changes)}
             return {"ok": False, "error": f"unknown command {cmd!r}"}
         except RequestError as e:
             return {"ok": False, "error": str(e)}
@@ -270,11 +322,13 @@ class ServiceRunner:
     """
 
     def __init__(self, socket_path: Path | None = None, state_path: Path | None = None, poll: float = 2.0,
-                 discover: Callable[[], list[AIODevice]] = find_devices):
+                 discover: Callable[[], list[AIODevice]] = find_devices,
+                 asleep_clock: Callable[[], float | None] = time_asleep):
         self.socket_path = socket_path or default_socket_path()
         self.display = Display(state_path or default_state_path(), discover=discover)
         self.server = Server(self.socket_path, self.display.handle)   # raises RuntimeError if one is running
         self.poll = poll
+        self._asleep_clock = asleep_clock
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -284,8 +338,13 @@ class ServiceRunner:
         self._thread.start()
 
     def _monitor(self) -> None:
+        asleep = self._asleep_clock()
         while not self._stop.is_set():
             try:
+                now_asleep = self._asleep_clock()
+                if asleep is not None and now_asleep is not None and now_asleep - asleep > SLEEP_GAP_S:
+                    self.display.woke_from_sleep(now_asleep - asleep)
+                asleep = now_asleep
                 self.display.tick()
             except Exception:
                 log.exception("Monitor error")

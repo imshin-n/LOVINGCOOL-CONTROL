@@ -286,3 +286,21 @@ def test_designer_save_as_becomes_the_scene_to_show(env, monkeypatch):
         assert wait_until(lambda: (bridge.status.get("path") or "").endswith("Zzz.json"))
     finally:
         w.close()
+
+
+def test_settings_toggle_restore_after_sleep(env):
+    from lovingcool_control.gui.app import MainWindow
+
+    bridge = ServiceBridge(socket_path=env["sock"], runner_factory=env["factory"], poll_ms=100)
+    w = MainWindow(bridge)
+    try:
+        box = w.settings_page.restore_after_sleep
+        assert wait_until(lambda: box.isEnabled())
+        assert box.isChecked()
+        box.setChecked(False)
+        display = env["runners"][-1].display
+        assert wait_until(lambda: display.setting("restore_after_sleep") is False)
+        display.settings({"restore_after_sleep": True})        # changed elsewhere, e.g. the CLI
+        assert wait_until(lambda: box.isChecked())
+    finally:
+        w.close()

@@ -188,6 +188,8 @@ def test_stale_socket_is_replaced(tmp_path):
           "orientation": "landscape"}),
         (["brightness", "40"], {"cmd": "brightness", "value": 40}),
         (["off"], {"cmd": "off"}),
+        (["restore-after-sleep"], {"cmd": "settings"}),
+        (["restore-after-sleep", "off"], {"cmd": "settings", "restore_after_sleep": False}),
     ],
 )
 def test_cli_requests(argv, expected):
@@ -240,3 +242,64 @@ def test_content_validation():
     assert Content.for_file("/a/b.MP4").kind == "video"
     assert Content.for_file("/a/b.gif").kind == "gif"
     assert Content.for_file("/a/b.png").kind == "image"
+
+
+# ── Waking from sleep ────────────────────────────────────────
+
+def test_waking_reconnects_and_restores(world):
+    display, bus, _ = world
+    display.tick()
+    display.set_content(Content(kind="text", text="hi"))
+    before = bus["devices"][-1]
+    display.woke_from_sleep(600)
+    assert bus["devices"][-1] is not before and not before.connected   # a fresh connection
+    assert build_frame(0x11) in writes(bus)                            # stream started again
+    assert display.status()["content"] == 'text "hi"'
+
+
+def test_waking_does_nothing_when_turned_off(world):
+    display, bus, tmp_path = world
+    display.tick()
+    assert display.settings({"restore_after_sleep": False}) == {"restore_after_sleep": False}
+    assert load_state(tmp_path / "state.json").extra["restore_after_sleep"] is False   # remembered
+    before = bus["devices"][-1]
+    display.woke_from_sleep(600)
+    assert bus["devices"][-1] is before and before.connected
+
+
+def test_settings_requests(world):
+    display, _, _ = world
+    assert display.handle({"cmd": "settings"}) == {"ok": True, "settings": {"restore_after_sleep": True}}
+    assert display.handle({"cmd": "settings", "restore_after_sleep": "no"})["ok"] is False
+    assert display.handle({"cmd": "settings", "bogus": True})["ok"] is False
+    assert display.status()["settings"] == {"restore_after_sleep": True}
+
+
+def test_monitor_notices_a_sleep(tmp_path, monkeypatch):
+    """The monitor compares time-asleep between passes; a jump means the computer slept."""
+    from lovingcool_control.service.daemon import ServiceRunner
+
+    asleep = [0.0]
+    woke = []
+    runner = ServiceRunner(tmp_path / "s.sock", tmp_path / "state.json", poll=0.01, discover=lambda: [],
+                           asleep_clock=lambda: asleep[0])
+    monkeypatch.setattr(runner.display, "woke_from_sleep", woke.append)
+    runner.start()
+    try:
+        time.sleep(0.05)
+        assert woke == []
+        asleep[0] = 1.0                      # small clock drift: not a sleep
+        time.sleep(0.05)
+        assert woke == []
+        asleep[0] = 3600.0
+        deadline = time.monotonic() + 2
+        while not woke and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert woke == [pytest.approx(3599.0)]
+    finally:
+        runner.stop()
+
+
+def test_time_asleep_is_small_while_awake():
+    value = daemon_mod.time_asleep()
+    assert value is None or value >= -1.0
